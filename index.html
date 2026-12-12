@@ -3487,6 +3487,23 @@ document.addEventListener('DOMContentLoaded', function () {
     }
   </style>
 
+  <style id="soft-glow-focus-style">
+    /* Vầng sáng vàng nhẹ quanh thẻ vừa Thêm/Sửa — chỉ đổi box-shadow, không scale nên không giật */
+    @keyframes softGlowBreath {
+      0%, 100% { box-shadow: 0 0 0 3px rgba(232,185,60,.85), 0 0 14px 4px rgba(232,185,60,.35); }
+      50%      { box-shadow: 0 0 0 4px rgba(245,205,90,.95), 0 0 26px 9px rgba(245,190,60,.55); }
+    }
+    #familyTreeContainer .member-node-card.soft-glow-focus {
+      animation: softGlowBreath 1.4s ease-in-out 3 !important;
+      border-color: #E0A82E !important;
+      position: relative;
+      z-index: 25;
+      will-change: box-shadow;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #familyTreeContainer .member-node-card.soft-glow-focus { animation: none !important; box-shadow: 0 0 0 4px rgba(232,185,60,.9), 0 0 18px 6px rgba(232,185,60,.45) !important; }
+    }
+  </style>
 </head>
 <body class="min-h-screen flex flex-col">
 
@@ -7371,7 +7388,31 @@ document.addEventListener('DOMContentLoaded', function () {
       alert('Đã ghi trực tiếp toàn bộ phả đồ 10 đời (4 Cành) lên Firebase Database thành công!');
     }
 
+    // Chuẩn hoá họ tên: "ngô   đông DƯƠNG" -> "Ngô Đông Dương" (hỗ trợ tiếng Việt có dấu)
+    function toTitleCaseName(str) {
+      if (str === null || str === undefined) return str;
+      return String(str)
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLocaleLowerCase('vi')
+        .replace(/(^|[\s\-(\/.])(\p{L})/gu, (m, sep, ch) => sep + ch.toLocaleUpperCase('vi'));
+    }
+    // Chuẩn hoá mọi trường họ tên của một thành viên (bản thân, vợ/chồng, mẹ, chàng rể)
+    function normalizeMemberNames(m) {
+      if (!m || typeof m !== 'object') return m;
+      ['name', 'motherName', 'sonInLaw'].forEach(k => { if (typeof m[k] === 'string' && m[k]) m[k] = toTitleCaseName(m[k]); });
+      if (typeof m.spouse === 'string' && m.spouse) m.spouse = m.spouse.split('•').map(x => toTitleCaseName(x)).filter(Boolean).join(' • ');
+      ['wives', 'husbands'].forEach(k => {
+        if (Array.isArray(m[k])) m[k].forEach(w => { if (w && typeof w.name === 'string' && w.name) w.name = toTitleCaseName(w.name); });
+      });
+      return m;
+    }
+    function normalizeAllMemberNames() {
+      if (state && Array.isArray(state.members)) state.members.forEach(normalizeMemberNames);
+    }
+
     function saveState() {
+      try { normalizeAllMemberNames(); } catch (e) { console.warn('Chuẩn hoá họ tên lỗi:', e); }
       persistPortalCache();
       pushToFirebase();
     }
@@ -9906,7 +9947,7 @@ document.addEventListener('DOMContentLoaded', function () {
       const cards = document.querySelectorAll('#mSpousesList .spouse-row-card');
       const result = [];
       cards.forEach((card, idx) => {
-        const name = (card.querySelector('.sp-name')?.value || '').trim();
+        const name = toTitleCaseName(card.querySelector('.sp-name')?.value || '');
         const role = (card.querySelector('.sp-role')?.value || (idx === 0 ? 'Chính thất / Phu nhân' : 'Vợ lẽ (Trắc thất)')).trim();
         const origin = (card.querySelector('.sp-origin')?.value || '').trim();
         const phone = (card.querySelector('.sp-phone')?.value || '').trim();
@@ -10178,21 +10219,21 @@ document.addEventListener('DOMContentLoaded', function () {
       if (!canEditTree()) {
         return alert('Chỉ Trưởng dòng họ và Trưởng các cành mới có quyền lưu thông tin thành viên trong Phả đồ!');
       }
-      const name = document.getElementById('mName').value.trim();
+      const name = toTitleCaseName(document.getElementById('mName').value);
       if (!name) return alert('Vui lòng nhập họ tên!');
 
       const editId = document.getElementById('mEditId').value.trim();
       const gender = document.getElementById('mGender').value;
       const isFemale = gender === 'Nữ';
       const parentVal = document.getElementById('mParent').value;
-      const sonInLaw = isFemale ? document.getElementById('mSonInLaw').value.trim() : '';
+      const sonInLaw = isFemale ? toTitleCaseName(document.getElementById('mSonInLaw').value) : '';
       const sonInLawAddress = isFemale ? document.getElementById('mSonInLawAddress').value.trim() : '';
       const sonInLawPhone = isFemale ? document.getElementById('mSonInLawPhone').value.trim() : '';
       const collectedWives = !isFemale ? collectSpouseRowsFromModal() : [];
       const spouse = isFemale
         ? sonInLaw
-        : (collectedWives.length ? collectedWives.map(w => w.name).join(' • ') : document.getElementById('mSpouse').value.trim());
-      const motherName = (document.getElementById('mMotherOfChild')?.value || '').trim();
+        : (collectedWives.length ? collectedWives.map(w => w.name).join(' • ') : toTitleCaseName(document.getElementById('mSpouse').value));
+      const motherName = toTitleCaseName(document.getElementById('mMotherOfChild')?.value || '');
 
       const rawBirthOrderVal = (document.getElementById('mBirthOrder')?.value || '').trim();
       const birthOrder = rawBirthOrderVal !== '' && Number.isFinite(Number(rawBirthOrderVal)) ? Number(rawBirthOrderVal) : null;
@@ -10233,22 +10274,62 @@ document.addEventListener('DOMContentLoaded', function () {
           memberPayload.husbands = hs;
         }
       }
+      let returnFocusId = null;
       if (editId) {
         const idx = state.members.findIndex(x => String(x.id) === String(editId));
         if (idx !== -1) {
           state.members[idx] = { ...state.members[idx], ...memberPayload };
           selectedMemberId = state.members[idx].id;
+          returnFocusId = selectedMemberId; // Sửa xong -> quay lại đúng người vừa sửa
         }
       } else {
         const newId = Date.now();
         state.members.push({ id: newId, ...memberPayload });
-        selectedMemberId = newId;
+        // Thêm con xong -> quay lại đúng người cha/mẹ để thêm con tiếp; nếu là gốc thì trỏ vào chính người mới
+        selectedMemberId = memberPayload.parentId ? memberPayload.parentId : newId;
+        returnFocusId = selectedMemberId;
       }
 
       saveState();
       refreshAll();
-      if (selectedMemberId) showMemberDetail(selectedMemberId);
       closeModal('memberModal');
+      if (returnFocusId !== null) focusTreeMemberSoftGlow(returnFocusId);
+    }
+
+    // Quay lại thẻ thành viên trên sơ đồ sau khi Thêm/Sửa: cuộn mượt tới thẻ + vầng sáng nhẹ (không scale, không giật)
+    function focusTreeMemberSoftGlow(memberId) {
+      if (memberId === null || memberId === undefined) return;
+      selectedMemberId = memberId;
+      try { showMemberDetail(memberId); } catch (e) { /* chưa sẵn sàng */ }
+      const strId = String(memberId);
+      const findNode = () => document.querySelector('#familyTreeContainer .tree-node[data-mid="' + strId + '"]');
+      let node = findNode();
+      if (!node) {
+        const br = document.getElementById('treeBranchFilter');
+        if (br && br.value !== 'all') { br.value = 'all'; renderTree(); node = findNode(); }
+      }
+      if (!node) return;
+      document.querySelectorAll('#familyTreeContainer .member-node-card.soft-glow-focus').forEach(el => el.classList.remove('soft-glow-focus'));
+      // Đợi layout ổn định (sau renderTree + đóng modal) rồi mới cuộn
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const vp = document.getElementById('treeViewport');
+        node = findNode() || node;
+        if (vp) {
+          const nr = node.getBoundingClientRect();
+          const vr = vp.getBoundingClientRect();
+          vp.scrollTo({
+            left: Math.max(0, vp.scrollLeft + (nr.left + nr.width / 2) - (vr.left + vr.width / 2)),
+            top: Math.max(0, vp.scrollTop + (nr.top + nr.height / 2) - (vr.top + vr.height / 2)),
+            behavior: 'smooth'
+          });
+        }
+        const card = node.querySelector('.member-node-card');
+        if (card) {
+          void card.offsetWidth;
+          card.classList.add('soft-glow-focus');
+          setTimeout(() => card.classList.remove('soft-glow-focus'), 4200);
+        }
+      }));
     }
 
     async function deleteSelectedMember() {
@@ -17597,10 +17678,10 @@ document.addEventListener('DOMContentLoaded', function () {
       const intl = local.replace(/^0/, '+84');
       const z = ctZaloHref(zaloRaw, local);
       const t = TAMMI_CALL_URL.replace('{phone}', encodeURIComponent(local)).replace('{intl}', encodeURIComponent(intl));
-      return `<span class="ct-act" style="display:inline-flex;margin:0 0 0 .35rem;vertical-align:middle">
-        <a class="ct-a" style="padding:.15rem .5rem" href="tel:${local}">📞 Gọi</a>
-        <a class="ct-a" style="padding:.15rem .5rem" target="_blank" rel="noopener" href="${z}">💬 Zalo</a>
-        <a class="ct-a" style="padding:.15rem .5rem" href="${t}">📲 Tammi</a></span>`;
+      return `<span class="ct-act-row" style="display:flex;flex-direction:row;flex-wrap:nowrap;align-items:center;gap:.35rem;margin-top:.32rem;width:100%">
+        <a class="ct-a" style="flex:1 1 0;min-width:0;padding:.28rem .4rem;justify-content:center;text-align:center" href="tel:${local}">📞 Gọi điện</a>
+        <a class="ct-a" style="flex:1 1 0;min-width:0;padding:.28rem .4rem;justify-content:center;text-align:center" target="_blank" rel="noopener" href="${z}">💬 Zalo</a>
+        <a class="ct-a" style="flex:1 1 0;min-width:0;padding:.28rem .4rem;justify-content:center;text-align:center" href="${t}">📲 Tammi</a></span>`;
     }
     function ctZaloHref(zaloRaw, phoneDigits) {
       const z = String(zaloRaw || '').trim();
