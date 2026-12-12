@@ -6064,6 +6064,26 @@ document.addEventListener('DOMContentLoaded', function () {
       return Boolean(authSession && authSession.idToken && info && (info.isAdmin || info.canEditTree));
     }
 
+    // Phân quyền theo cành: Admin sửa toàn phả hệ; Trưởng cành N chỉ thêm/sửa/xoá thành viên thuộc cành N
+    function getMyEditableBranch() {
+      if (isAdminUser()) return 0;
+      const m = String(authSession?.username || '').match(/^truongcanh(\d)$/);
+      return m ? Number(m[1]) : -1;
+    }
+    function canEditMember(member) {
+      if (!member || !canEditTree()) return false;
+      const my = getMyEditableBranch();
+      if (my === 0) return true;           // Admin: toàn phả hệ
+      if (my < 0) return false;
+      return getMemberTreeBranchNum(member) === my; // Trưởng cành: chỉ cành của mình (đời chung 0 → không được)
+    }
+    function branchDeniedMsg(action) {
+      const my = getMyEditableBranch();
+      return my > 0
+        ? `Tài khoản Trưởng cành ${my} chỉ được ${action} thành viên thuộc Cành ${my}. Thành viên này không thuộc cành của bạn!`
+        : `Bạn không có quyền ${action} thành viên này!`;
+    }
+
     function canPrintTree() {
       const info = getAccountInfo();
       return Boolean(authSession && authSession.idToken && info && (info.isAdmin || info.canPrintTree));
@@ -9690,8 +9710,9 @@ document.addEventListener('DOMContentLoaded', function () {
 
       const btnEdit = document.getElementById('btnEditSelectedMember');
       const btnDel = document.getElementById('btnDeleteSelectedMember');
-      if (btnEdit) btnEdit.disabled = false;
-      if (btnDel) btnDel.disabled = false;
+      const allowThis = canEditMember(m);
+      if (btnEdit) btnEdit.disabled = !allowThis;
+      if (btnDel) btnDel.disabled = !allowThis;
 
       const parent = state.members.find(x => String(x.id) === String(m.parentId));
       const isFemale = m.gender === 'Nữ';
@@ -10073,11 +10094,25 @@ document.addEventListener('DOMContentLoaded', function () {
         ? state.members.find(x => String(x.id) === String(selectedMemberId))
         : null;
 
-      sel.innerHTML = `<option value="">-- Gốc (Thủy tổ khai canh) --</option>` +
-        state.members
-          .filter(m => !editingMember || String(m.id) !== String(editingMember.id))
-          .map(m => `<option value="${m.id}">Đời ${m.gen} - ${m.name}</option>`)
-          .join('');
+      const isAdminEdit = getMyEditableBranch() === 0;
+      if (!isAdminEdit) {
+        if (mode === 'edit') {
+          if (!editingMember) return alert('Vui lòng chọn một thành viên trên sơ đồ trước khi sửa!');
+          if (!canEditMember(editingMember)) return alert(branchDeniedMsg('sửa'));
+        } else {
+          const picked = selectedMemberId !== null ? state.members.find(x => String(x.id) === String(selectedMemberId)) : null;
+          if (!picked) return alert('Vui lòng chọn cha/mẹ thuộc cành của bạn trên sơ đồ trước khi thêm con!');
+          if (!canEditMember(picked)) return alert(branchDeniedMsg('thêm con cho'));
+        }
+      }
+      // Admin: chọn cha/mẹ bất kỳ (có cả Gốc). Trưởng cành: chỉ chọn người trong cành mình (giữ nguyên cha/mẹ hiện tại khi sửa)
+      const parentChoices = state.members.filter(m => {
+        if (editingMember && String(m.id) === String(editingMember.id)) return false;
+        if (isAdminEdit) return true;
+        return canEditMember(m) || (editingMember && String(m.id) === String(editingMember.parentId));
+      });
+      sel.innerHTML = (isAdminEdit ? `<option value="">-- Gốc (Thủy tổ khai canh) --</option>` : '') +
+        parentChoices.map(m => `<option value="${m.id}">Đời ${m.gen} - ${m.name}</option>`).join('');
 
       const syncGenFromParent = () => {
         const pid = sel.value;
@@ -10223,6 +10258,18 @@ document.addEventListener('DOMContentLoaded', function () {
       if (!name) return alert('Vui lòng nhập họ tên!');
 
       const editId = document.getElementById('mEditId').value.trim();
+      if (getMyEditableBranch() !== 0) {
+        const parentCheck = document.getElementById('mParent').value;
+        const parentObj = parentCheck ? state.members.find(x => String(x.id) === String(parentCheck)) : null;
+        if (editId) {
+          const cur = state.members.find(x => String(x.id) === String(editId));
+          if (!cur || !canEditMember(cur)) return alert(branchDeniedMsg('sửa'));
+          const sameParent = String(cur.parentId ?? '') === String(parentCheck ?? '');
+          if (!sameParent && !(parentObj && canEditMember(parentObj))) return alert(branchDeniedMsg('chuyển thành viên sang cha/mẹ'));
+        } else if (!parentObj || !canEditMember(parentObj)) {
+          return alert(branchDeniedMsg('thêm con cho'));
+        }
+      }
       const gender = document.getElementById('mGender').value;
       const isFemale = gender === 'Nữ';
       const parentVal = document.getElementById('mParent').value;
@@ -10340,6 +10387,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
       const target = state.members.find(x => String(x.id) === String(selectedMemberId));
       if (!target) return;
+      if (!canEditMember(target)) return alert(branchDeniedMsg('xoá'));
 
       const hasChildren = state.members.some(x => String(x.parentId) === String(selectedMemberId));
       if (hasChildren) {
